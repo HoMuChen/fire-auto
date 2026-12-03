@@ -1,26 +1,39 @@
 """
-QFF 小型台積電 網格 —— 真實下單執行器（Phase 1，預設關閉，需明確開啟）
+小型個股期貨網格 —— 真實下單執行器（QFF 小型台積電起家；--symbol 切換商品，可多商品共用同一永豐帳戶）
 
 與純提醒版 (futures_grid_monitor.py) 完全分離。這支會真的下單，務必先讀懂再開。
 
+★ 多商品（--symbol，省略＝QFF）：每個商品各自一套
+  帳本 data/live_ledger_{SYM}.json、開關 data/LIVE_{SYM}_ENABLED、30 分 K data/futures/{SYM}_30min_day.csv，
+  cron 各一行、log 各一檔。商品的參數全在自己帳本的 config（格距、停利、槓桿上限、交易邏輯選項），互不影響。
+  QFF 以外的商品要先 `futures_live.py --symbol SEF init` 建帳本、改好 config 才會跑（沒帳本＝不跑）。
+
+★ 資金分帳（每個商品自己的權益，槓桿上限對它算，不對整個帳戶）：
+  本商品權益 ＝ config.capital（分配給它的原始資金）＋ 帳本已實現 ＋ 帳本未實現 − 帳本 fees（每口每邊 fee_per_lot）
+  實際用的權益 ＝ min(本商品權益, 券商總權益 − 其他商品權益合計)   ← 分配超過真實資金時自動縮
+  其他商品＝data/ 下所有 live_ledger_*.json（不論是否開下單），未實現用即時價。
+  入金不會自動算給任何商品：要把錢給某商品，改它帳本的 config.capital。
+  ⚠ 追繳看整個帳戶，分帳只是程式內部記帳，不會真的隔開風險。
+  多商品同時跑時用檔案鎖 data/futures_live.lock 排隊（讀保證金→下單→成交確認期間一次只一個商品）。
+
 ★ 兩種模式（由旗標切換）：
-  - 提醒模式（無 data/LIVE_QFF_ENABLED）：連線、算訊號、發 Telegram 建議，但【不下單】，
+  - 提醒模式（無 data/LIVE_{SYM}_ENABLED）：連線、算訊號、發 Telegram 建議，但【不下單】，
     帳本由你手動 `buy/sell` 回報維持。＝等同純提醒版，關掉旗標也不會失聯。
-  - 下單模式（有 data/LIVE_QFF_ENABLED）：真實 place/cancel，帳本由成交自動更新。
+  - 下單模式（有 data/LIVE_{SYM}_ENABLED）：真實 place/cancel，帳本由成交自動更新。
 
 ★ 安全機制（每一項都是刻意的，不要拿掉）：
-  1. Opt-in 旗標：必須存在 data/LIVE_QFF_ENABLED 才進入【下單模式】；不在＝提醒模式。
-  2. Kill switch：存在 data/AUTO_OFF 檔 → 立即全停（連提醒都不發，緊急煞車）。
-  3. 真實部位對帳：每輪先 api.list_positions() 讀券商真實口數，跟本地帳本比對；
+  1. Opt-in 旗標：必須存在 data/LIVE_{SYM}_ENABLED 才進入【下單模式】；不在＝提醒模式。
+  2. Kill switch：存在 data/AUTO_OFF 檔 → 立即全停（所有商品，連提醒都不發，緊急煞車）。
+  3. 真實部位對帳：每輪先 api.list_positions() 讀券商真實口數（只看本商品合約），跟本地帳本比對；
      對不上（你手動下過單/漏成交/部分成交）→ 發 Telegram + 停機，絕不在不一致狀態下單。
-  4. 真實保證金檢查：下買單前 api.margin() 查可用保證金，不足就不下（比 config 的 30萬更硬）。
-  5. 口數硬上限 HARD_MAX_LOTS：防程式暴走的絕對天花板，跟策略/保證金無關。
+  4. 真實保證金檢查：下買單前 api.margin() 查可用保證金，不足就不下。
+  5. 口數硬上限 config.max_lots（預設 HARD_MAX_LOTS）：防程式暴走的絕對天花板，跟策略/保證金無關。
   6. 每輪最多下 1 張單：限制單輪風險。
   7. 限價 + 未成交取消：LMT 掛當下價，LMT_TIMEOUT_S 秒內沒成交就撤單。
   8. 每一筆（下單/成交/撤單/錯誤）都 Telegram 回報。
   9. 出任何例外 → 停機並通知，不盲目重試。
 
-帳本：data/live_ledger_QFF.json（逐口 entry 價，驅動 +take 賣出；與提醒版 state 分開）。
+帳本：data/live_ledger_{SYM}.json（逐口 entry 價，驅動 +take 賣出；與提醒版 state 分開）。
 
 ★ 選用功能（帳本 config 設定，預設關閉＝行為與舊版完全相同；回測依據見 strategies/tsmc_grid_income.md）：
   - trail_tp（移動停利，0＝關）：漲到 entry×(1+take) 後不賣、改追蹤最高價（lot["peak"]），
@@ -29,11 +42,13 @@ QFF 小型台積電 網格 —— 真實下單執行器（Phase 1，預設關閉
     跌幅＝1 − 現價 ÷ 近一年最高價（2500 根 30 分 K + 今日高），最多到 max_leverage。
     例 "lev_gate": {"lo": 2.0, "full_drop": 0.30}＝平常 2x，距一年高點跌 30% 才放到 5x。
     只擋新買單，不會因為上限變低而賣出既有部位。
-Cron（上線後才加；記得把 QFF 的『提醒』cron 停掉避免雙頭）：
+Cron（上線後才加；記得把該商品的『提醒』cron 停掉避免雙頭）：
   15,45 9-13 * * 1-5  /Users/mu/fire-auto/.venv/bin/python /Users/mu/fire-auto/futures_live.py >> data/futures_live.log 2>&1
+  15,45 9-13 * * 1-5  /Users/mu/fire-auto/.venv/bin/python /Users/mu/fire-auto/futures_live.py --symbol SEF >> data/futures_live_sef.log 2>&1
 
 環境變數（.env.local）：SJ_API_KEY / SJ_SEC_KEY / SJ_CA_PATH / SJ_CA_PASSWD / SJ_PERSON_ID（下單需憑證，身分證字號）
 """
+import fcntl
 import json
 import sys
 import time
@@ -45,22 +60,41 @@ import futures_grid_monitor as gm
 import notify
 
 BASE = Path(__file__).parent
-SYMBOL = "QFF"
-LABEL = "小型台積電"
-LEDGER_PATH = BASE / "data" / "live_ledger_QFF.json"
-ENABLE_FLAG = BASE / "data" / "LIVE_QFF_ENABLED"     # 必須存在才下單
-KILL_FLAG = BASE / "data" / "AUTO_OFF"               # 存在即全停
-LOCAL_BARS = BASE / "data" / "futures" / "QFF_30min_day.csv"
+KILL_FLAG = BASE / "data" / "AUTO_OFF"               # 存在即全停（所有商品）
+LOCK_PATH = BASE / "data" / "futures_live.lock"      # 多商品排隊用
+LOCK_WAIT_S = 360                                    # 等其他商品做完的上限（> 一張單的 LMT_TIMEOUT_S）
 
-MULT = gm.MULTIPLIER
+# 商品表（shioaji 合約碼＝key）；新增商品在這裡加一行
+SYMBOLS = {
+    "QFF": {"label": "小型台積電", "mult": 100},
+    "SEF": {"label": "小型智邦", "mult": 100},
+}
+SYMBOL = LABEL = LEDGER_PATH = ENABLE_FLAG = LOCAL_BARS = MULT = None
+
+
+def configure(symbol):
+    """依商品設定全域：帳本、下單開關、本地K棒檔、乘數、顯示名稱。"""
+    global SYMBOL, LABEL, LEDGER_PATH, ENABLE_FLAG, LOCAL_BARS, MULT
+    symbol = symbol.upper()
+    if symbol not in SYMBOLS:
+        raise SystemExit(f"未知商品：{symbol}（可用 {'/'.join(SYMBOLS)}）")
+    SYMBOL = symbol
+    LABEL = SYMBOLS[symbol]["label"]
+    MULT = SYMBOLS[symbol]["mult"]
+    LEDGER_PATH = ledger_path(symbol)
+    ENABLE_FLAG = BASE / "data" / f"LIVE_{symbol}_ENABLED"     # 必須存在才下單
+    LOCAL_BARS = BASE / "data" / "futures" / f"{symbol}_30min_day.csv"
+
+
 H = 100                          # 近10日高（100根30分K）
 SESSION_START, SESSION_END = "08:45", "13:45"
-HARD_MAX_LOTS = 12               # 絕對口數天花板（防暴走；正常由 3x 保證金閘先限住）
+HARD_MAX_LOTS = 12               # 預設口數天花板（帳本 config.max_lots 可覆寫；防暴走）
 LMT_TIMEOUT_S = 180              # 限價未成交 → 撤單（3分鐘）
 POLL_EVERY_S = 10
-INIT_MARGIN_RATE = 0.135         # 原始保證金估（買單前的粗略門檻，實際以 api.margin 可用數為準）
+INIT_MARGIN_RATE = 0.135         # 原始保證金估（買單前的粗略門檻，實際以 api.margin 可用數為準；config.init_margin_rate 可覆寫）
 MARGIN_BUFFER = 1.10             # 下單後可用保證金要留 10% 緩衝
 HIGH_1Y_BARS = 2500              # lev_gate 的「近一年高」：250 交易日 × 10 根 30 分 K
+FEE_PER_LOT = 110                # 每口每邊手續費＋期交稅（永豐小型個股期約 100＋10；config.fee_per_lot 可覆寫）
 
 
 def log(msg):
@@ -73,18 +107,27 @@ def tg(msg):
 
 # ─────────── 帳本 ───────────
 
+def ledger_path(symbol):
+    return BASE / "data" / f"live_ledger_{symbol}.json"
+
+
+configure("QFF")                 # 預設商品（被 import 時也能直接用）；main() 依 --symbol 重設
+
+
 def default_ledger():
-    # config 沿用提醒版 QFF 的設定（30萬/2%/3x/固定停利）
-    cfg = {"capital": 300000, "step": 0.012, "take": 0.012,
-           "max_leverage": 5.0, "intraday_once": True,
-           "trail_tp": 0.0, "lev_gate": None}          # 選用功能預設關閉（見檔頭）
-    return {"config": cfg, "lots": [], "realized": 0.0,
+    # capital＝分配給本商品的原始資金（分帳的起點；不是顯示用）。其他沿用 QFF 的設定，新商品 init 後務必自己改。
+    cfg = {"capital": 0, "step": 0.012, "take": 0.012,
+           "max_leverage": 5.0, "max_lots": HARD_MAX_LOTS, "intraday_once": True,
+           "trail_tp": 0.0, "lev_gate": None,          # 選用功能預設關閉（見檔頭）
+           "fee_per_lot": FEE_PER_LOT, "init_margin_rate": INIT_MARGIN_RATE}
+    return {"config": cfg, "lots": [], "realized": 0.0, "fees": 0.0,
             "alerts": {"date": "", "today_high": 0.0, "last_buy_level": None}}
 
 
-def load_ledger():
-    if LEDGER_PATH.exists():
-        return json.loads(LEDGER_PATH.read_text(encoding="utf-8"))
+def load_ledger(path=None):
+    p = path or LEDGER_PATH
+    if p.exists():
+        return json.loads(p.read_text(encoding="utf-8"))
     return default_ledger()
 
 
@@ -94,6 +137,74 @@ def save_ledger(l):
 
 def net_lots(l):
     return sum(x["contracts"] for x in l["lots"])
+
+
+def max_lots(l):
+    return int(l["config"].get("max_lots") or HARD_MAX_LOTS)
+
+
+def add_fee(l, contracts=1):
+    """每一筆成交（每口每邊）記手續費＋稅，分帳權益要扣掉。"""
+    l["fees"] = l.get("fees", 0.0) + float(l["config"].get("fee_per_lot", FEE_PER_LOT)) * contracts
+
+
+# ─────────── 資金分帳 ───────────
+
+def sub_equity(l, price, mult):
+    """本商品權益 ＝ capital ＋ 已實現 ＋ 未實現（帳本逐口 entry 對 price）− fees。price=None → 未實現當 0。"""
+    unreal = 0.0 if price is None else sum((price - x["entry"]) * mult * x["contracts"] for x in l["lots"])
+    return float(l["config"].get("capital", 0)) + l.get("realized", 0.0) + unreal - l.get("fees", 0.0)
+
+
+def other_ledgers():
+    """data/ 下其他商品的帳本 → [(symbol, ledger)]。"""
+    out = []
+    for p in sorted((BASE / "data").glob("live_ledger_*.json")):
+        sym = p.stem.replace("live_ledger_", "")
+        if sym != SYMBOL and sym in SYMBOLS:
+            out.append((sym, load_ledger(p)))
+    return out
+
+
+def others_equity(api):
+    """其他商品權益合計（未實現用即時價；取不到就用它帳本記的 last_price，再沒有就當 0 並註記）。
+    回傳 (合計, 明細字串)。"""
+    total, parts = 0.0, []
+    for sym, ol in other_ledgers():
+        px = None
+        if ol["lots"]:
+            try:
+                ms = month_contracts(api, sym)
+                c = next((c for m, c in ms if m == ol.get("active_month")), ms[0][1])
+                px = snapshot_price(api, c)
+            except Exception as e:
+                log(f"{sym} 取價失敗：{e}")
+            if not px:
+                px = ol.get("last_price")
+        eq = sub_equity(ol, px, SYMBOLS[sym]["mult"])
+        total += eq
+        parts.append(f"{sym}{eq:,.0f}" + ("" if px or not ol["lots"] else "(未實現缺價)"))
+    return total, "、".join(parts)
+
+
+class RunLock:
+    """多商品同時跑時排隊：拿不到就等，超過 LOCK_WAIT_S 放棄本輪。"""
+    def __enter__(self):
+        self.f = open(LOCK_PATH, "w")
+        waited = 0
+        while True:
+            try:
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if waited >= LOCK_WAIT_S:
+                    self.f.close()
+                    raise TimeoutError(f"等其他商品超過 {LOCK_WAIT_S} 秒")
+                time.sleep(5); waited += 5
+
+    def __exit__(self, *a):
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
 
 
 # ─────────── 選用：移動停利 / 槓桿隨跌幅放大 ───────────
@@ -233,12 +344,12 @@ def place_and_confirm(api, contract, action, price, octype, market=False):
 
 ROLL_DAYS_BEFORE = 2             # 近月結算日 ≤ 此天數(日曆天) → 觸發轉倉
 
-def month_contracts(api):
+def month_contracts(api, sym=None):
     """每個結算月挑成交量最大的合約，回傳 [(month, contract), ...] 依月份排序。
-    處理同月雙碼(如 QFFI6/QFFR1)——挑量大的那個才是真正流動的近月。"""
+    處理同月雙碼(如 QFFI6/QFFR1)——挑量大的那個才是真正流動的近月。sym 省略＝本商品。"""
     from collections import defaultdict
     g = defaultdict(list)
-    for c in getattr(api.Contracts.Futures, SYMBOL):
+    for c in getattr(api.Contracts.Futures, sym or SYMBOL):
         g[c.delivery_month].append(c)
     out = []
     for m in sorted(g):
@@ -293,11 +404,13 @@ def roll_position(api, ledger, near_c, next_c, dry=False):
     for i in range(n):
         if place_and_confirm(api, near_c, "Sell", near_px, "Cover", market=True) != "filled":
             tg(f"⛔ 轉倉：平近月第{i+1}口失敗（已平 {i} 口、帳本未動）→ 停止，請人工檢查"); return False
+        add_fee(ledger)
     # ② 再開次月（市價 MKP/IOC：近月已全平，次月必須確實補回、不能像限價追不到留缺口）
     filled = 0
     for _ in range(n):
         if place_and_confirm(api, next_c, "Buy", next_px, "New", market=True) == "filled":
             filled += 1
+            add_fee(ledger)
         else:
             tg(f"⚠️ 轉倉：開次月第{filled+1}口失敗（近月已全平）→ 現缺 {n-filled} 口，請人工補")
             break
@@ -357,13 +470,13 @@ def decide(l, price, ref, avail_margin, equity, timing_ok=True, dedup=True, lev_
     # 買：跌破近10日高×(1-step)、±step內無持倉、口數上限、防重複、當日時機
     buy_level = ref * (1 - c["step"])
     near = any(abs(x["entry"] / price - 1) < c["step"] for x in l["lots"])
-    lots_ok = net_lots(l) < HARD_MAX_LOTS
+    lots_ok = net_lots(l) < max_lots(l)
     last_lv = l["alerts"].get("last_buy_level")
     fresh = (not dedup) or last_lv is None or price <= last_lv * (1 - c["step"]) or price >= last_lv * (1 + c["step"])
     if not (price <= buy_level and not near and lots_ok and fresh and timing_ok):
         return None
-    # 兩道硬限：① 真實可用保證金夠 ② 買後真實槓桿 ≤ max_leverage（對真實權益）
-    need_margin = price * MULT * INIT_MARGIN_RATE * MARGIN_BUFFER
+    # 兩道硬限：① 真實可用保證金夠 ② 買後槓桿 ≤ max_leverage（對本商品分帳權益，見檔頭「資金分帳」）
+    need_margin = price * MULT * float(c.get("init_margin_rate", INIT_MARGIN_RATE)) * MARGIN_BUFFER
     notional_after = (net_lots(l) + 1) * price * MULT
     if avail_margin < need_margin:
         return {"action": "BLOCK", "reason": "保證金不足",
@@ -373,7 +486,7 @@ def decide(l, price, ref, avail_margin, equity, timing_ok=True, dedup=True, lev_
         lev = notional_after / max(equity, 1)
         gate = "" if gate_drop is None else f"；槓桿閘：距一年高 −{gate_drop:.1%} → 上限 {cap:.1f}x"
         return {"action": "BLOCK", "reason": "槓桿上限",
-                "detail": f"再買一口→{lev:.1f}x 超過 {cap:.1f}x（權益{equity:,.0f}{gate}）"}
+                "detail": f"再買一口→{lev:.1f}x 超過 {cap:.1f}x（本商品權益{equity:,.0f}{gate}）"}
     return {"action": "BUY", "price": price}
 
 
@@ -392,7 +505,17 @@ def run():
 
     live = ENABLE_FLAG.exists()          # 有旗標＝下單模式；無＝提醒模式
     mode = "下單" if live else "提醒"
+    if not LEDGER_PATH.exists():
+        log(f"沒有帳本 {LEDGER_PATH.name} → 不跑（先 `futures_live.py --symbol {SYMBOL} init`、設好 config）")
+        return
+    try:
+        with RunLock():                  # 多商品排隊：讀保證金→下單→確認期間一次只一個商品
+            run_locked(now, hm, live, mode)
+    except TimeoutError as e:
+        log(f"{e} → 本輪跳過")
 
+
+def run_locked(now, hm, live, mode):
     l = load_ledger()
     today = now.strftime("%Y-%m-%d")
     if l["alerts"].get("date") != today:
@@ -426,6 +549,7 @@ def run():
                         if place_and_confirm(api, contract, "Sell", near_px, "Cover") == "filled":
                             pnl = (near_px - lot["entry"]) * MULT * lot["contracts"]
                             l["lots"].remove(lot); l["realized"] = l.get("realized", 0.0) + pnl
+                            add_fee(l)
                             tg(f"✅ 轉倉日先停利 賣@{near_px:.0f}（平 {lot['entry']:.0f}那口 "
                                f"{pnl:+,.0f}元{trail_tag(lot)}）｜剩 {net_lots(l)}口")
                 # ② 停利後若空手 → 直接切次月、本輪結束（次月買點下一根再判）
@@ -465,7 +589,11 @@ def run():
                                  max(local_recent_closes(HIGH_1Y_BARS) + [l["alerts"]["today_high"]]))
         mg = api.margin(api.futopt_account)
         avail = float(getattr(mg, "available_margin", 0.0))
-        equity = float(getattr(mg, "equity_amount", avail))
+        acct_eq = float(getattr(mg, "equity_amount", avail))
+        # 資金分帳：槓桿上限對本商品權益算，但不超過「券商總權益 − 其他商品權益」
+        oth, oth_txt = others_equity(api)
+        equity = min(sub_equity(l, price, MULT), acct_eq - oth)
+        l["last_price"] = price                     # 給其他商品算本商品未實現時備用
 
         # 一天最多買 2 次：當天買過後，只剩「收盤前最後可成交那根 13:15」能再買
         # （13:45 是收盤瞬間、掛單來不及成交，故用 13:15）
@@ -477,8 +605,9 @@ def run():
         act = decide(l, price, ref, avail, equity, timing_ok, dedup=live, lev_max=cap, gate_drop=gate_drop)
         if act is None:
             gate = "" if gate_drop is None else f" 槓桿閘−{gate_drop:.1%}→上限{cap:.1f}x"
+            oth_log = f"（其他 {oth_txt}）" if oth_txt else ""
             log(f"[{mode}] 現價{price:.0f} 近高{ref:.0f} 持倉{book}口 "
-                f"權益{equity:,.0f} 可用{avail:,.0f}{gate} — 無動作")
+                f"權益{acct_eq:,.0f} 本商品{equity:,.0f}{oth_log} 可用{avail:,.0f}{gate} — 無動作")
             save_ledger(l); return
         if act["action"] == "BLOCK":
             tg(f"⚠️ 想買但{act['reason']}：{act['detail']}。（{mode}模式，此輪跳過）")
@@ -507,6 +636,7 @@ def run():
                                   "time": now.strftime("%Y-%m-%d %H:%M"), "sell_armed": False})
                 l["alerts"]["last_buy_level"] = price
                 l["alerts"]["bought_today"] = True
+                add_fee(l)
                 tg(f"✅ 買進成交 1口 @{price:.0f}｜持倉 {net_lots(l)}口")
             else:
                 tg(f"↩️ 買單未成交已撤（@{price:.0f}）")
@@ -517,6 +647,7 @@ def run():
                 pnl = (price - lot["entry"]) * MULT * lot["contracts"]
                 l["lots"].remove(lot)
                 l["realized"] = l.get("realized", 0.0) + pnl
+                add_fee(l)
                 tg(f"✅ 賣出成交 1口 @{price:.0f}（平 {lot['entry']:.0f}那口 {pnl:+,.0f}元{trail_tag(lot)}）"
                    f"｜持倉 {net_lots(l)}口｜累計已實現 {l['realized']:+,.0f}")
             else:
@@ -540,6 +671,7 @@ def cmd_buy(price, contracts=1):
     l = load_ledger()
     l["lots"].append({"entry": float(price), "contracts": int(contracts),
                       "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "sell_armed": False})
+    add_fee(l, int(contracts))
     save_ledger(l)
     print(f"已記錄買進 {contracts}口 @{price}｜持倉 {net_lots(l)}口")
 
@@ -556,6 +688,7 @@ def cmd_sell(sell_price):
     l["lots"].remove(lot)
     pnl = (sp - lot["entry"]) * MULT * lot["contracts"]
     l["realized"] = l.get("realized", 0.0) + pnl
+    add_fee(l, lot["contracts"])
     save_ledger(l)
     print(f"已平 進場@{lot['entry']:.0f}→賣@{sp:.0f}（{pnl:+,.0f}元）｜剩 {net_lots(l)}口"
           f"｜累計已實現 {l['realized']:+,.0f}")
@@ -565,8 +698,12 @@ def cmd_status():
     l = load_ledger(); c = l["config"]
     mode = "下單 🔴" if ENABLE_FLAG.exists() else "提醒 🟡"
     kill = "｜AUTO_OFF 全停中 ⛔" if KILL_FLAG.exists() else ""
-    print(f"[QFF 下單器] 模式：{mode}{kill}")
-    print(f"  設定：本金{c['capital']:,}/格{c['step']:.1%}/停利+{c['take']:.1%}/上限{c['max_leverage']}x")
+    print(f"[{SYMBOL} {LABEL} 下單器] 模式：{mode}{kill}")
+    print(f"  設定：分配資金{c['capital']:,}/格{c['step']:.1%}/停利+{c['take']:.1%}/上限{c['max_leverage']}x"
+          f"/最多{max_lots(l)}口")
+    lp = l.get("last_price")
+    eq = f"｜以最後價 {lp:.0f} 算本商品權益 {sub_equity(l, lp, MULT):,.0f}" if lp else ""
+    print(f"  分帳：已實現 {l.get('realized', 0):+,.0f}｜手續費稅 {l.get('fees', 0):,.0f}{eq}")
     t = float(c.get("trail_tp") or 0)
     print(f"  移動停利：{'開，自高點回落 %.1f%% 賣' % (t * 100) if t > 0 else '關（固定停利）'}")
     g = c.get("lev_gate")
@@ -588,8 +725,23 @@ def cmd_status():
         print(f"    進場@{x['entry']:.0f} ×{x['contracts']}  →{exit_}")
 
 
+def cmd_init():
+    """建立本商品帳本（預設 config，capital=0 → 不會買）；已存在就不動。"""
+    if LEDGER_PATH.exists():
+        print(f"{LEDGER_PATH.name} 已存在，不覆蓋"); return
+    save_ledger(default_ledger())
+    print(f"已建立 {LEDGER_PATH.name}：請改 config（capital 分配資金、step、take、max_leverage、max_lots…）"
+          f"；要真實下單再建 {ENABLE_FLAG.name}")
+
+
 def main():
     a = sys.argv[1:]
+    sym = "QFF"
+    if "--symbol" in a:
+        i = a.index("--symbol")
+        sym = a[i + 1]
+        a = a[:i] + a[i + 2:]
+    configure(sym)
     if not a:
         run()
     elif a[0] == "buy":
@@ -600,8 +752,10 @@ def main():
         cmd_status()
     elif a[0] == "roll":
         cmd_roll(dry=("--dry" in a or "dry" in a))
+    elif a[0] == "init":
+        cmd_init()
     else:
-        print(f"未知指令：{a[0]}（可用 buy/sell/status/roll [--dry]，或無參數＝跑一輪）")
+        print(f"未知指令：{a[0]}（可用 buy/sell/status/roll [--dry]/init，或無參數＝跑一輪；--symbol 切商品）")
 
 
 if __name__ == "__main__":

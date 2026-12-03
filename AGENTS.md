@@ -51,6 +51,8 @@
 - **`data/LIVE_QFF_ENABLED` 存在 = 真實下單模式**（目前開著）；刪掉 = 提醒模式；建 `data/AUTO_OFF` = 全停（緊急煞車）。
 - 帳本 `data/live_ledger_QFF.json`（逐口建倉價，驅動停利；**不可用券商均價取代**）。
 - 需用 `.venv/bin/python`（含 shioaji）；憑證與金鑰在 `.env.local`（`SJ_*`）、`Sinopac.pfx`。
+- **多商品（2026-12-03 起）**：`futures_live.py --symbol SEF`（省略＝QFF），每個商品各自的帳本 `live_ledger_{SYM}.json`、開關 `LIVE_{SYM}_ENABLED`、cron 與 log；格距、停利、槓桿上限、`max_lots`、選用功能都在各自帳本 config。新商品先 `init` 建帳本再改 config（沒帳本＝不跑）。
+- **資金分帳**：帳本 `config.capital`＝分配給該商品的原始資金（**不再只是顯示用**）。本商品權益＝capital＋帳本已實現＋未實現−`fees`（每口每邊 `fee_per_lot`，預設 110），槓桿上限對 min(本商品權益, 券商總權益−其他商品權益) 算。**入金不會自動給任何商品，要改 capital。** QFF capital 依永豐累計入金設為 40 萬（9/2 起 20 萬＋5 萬×4）。多商品同時跑用 `data/futures_live.lock` 排隊。⚠ 追繳看整個帳戶，分帳不隔離風險。
 
 ### 期貨記帳與 QFF 參數
 
@@ -74,7 +76,7 @@
 - QFF live 的逐筆成交以券商紀錄為權威，**不在本地重複記**（券商保留期有限，需永久留檔時才偶爾手動抄進本檔）。
 - `data/live_ledger_QFF.json` 是網格**運作狀態**（逐口建倉價 → 驅動停利/下一買點），**非歷史流水，也不可用券商均價取代**（券商轉倉會壓平成單一均價，算不出各格獨立停利）。
 
-**QFF live 網格參數（`futures_live.py` / 帳本 config）**：本金 30萬／格距 1.2%／停利 +1.2%／槓桿上限 **5x**（2026-10-15 由 3x 調高，使用者明確要求；對真實 `margin.equity_amount` 卡，非 config 資金）／`intraday_once`（一天最多買 2 次，當天買過後只剩 13:15 收盤根能再買）／硬上限 12 口。⚠ 5x 滿載再跌 ~11% 即踩追繳線，使用者配套＝跌勢延續時補保證金。改動要同步帳本 `config.max_leverage` 與 `default_ledger()` 預設。
+**QFF live 網格參數（`futures_live.py` / 帳本 config）**：分配資金 40萬（capital，分帳用）／格距 1.2%／停利 +1.2%／槓桿上限 **5x**（2026-10-15 由 3x 調高，使用者明確要求；2026-12-03 起對分帳權益卡，只有 QFF 時＝真實 `margin.equity_amount`）／`intraday_once`（一天最多買 2 次，當天買過後只剩 13:15 收盤根能再買）／硬上限 12 口。⚠ 5x 滿載再跌 ~11% 即踩追繳線，使用者配套＝跌勢延續時補保證金。改動要同步帳本 `config.max_leverage` 與 `default_ledger()` 預設。
 - **選用功能（2026-11-03 加，預設關閉）**：帳本 config `trail_tp`（移動停利，0＝關）、`lev_gate`（`{"lo": 2.0, "full_drop": 0.30}`＝槓桿上限隨距近一年高跌幅從 lo 放大到 max_leverage，null＝關）。缺這兩個 key＝舊行為。回測（`research/tsmc_futures_grid_30min.py --trail-tp/--lev-gate-lo/--lev-gate-drop`）與風險檢查見 `strategies/tsmc_grid_income.md` 最後一節；**是否開啟由使用者決定，不要代開**。
 
 ### 其他
