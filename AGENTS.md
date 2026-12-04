@@ -3,7 +3,7 @@
 台股交易研究與自動化：FinMind API 抓資料 → 本地快取 → 防前視回測研究 → 少數通過驗證的策略上實盤（Telegram 通知 / 永豐 Shioaji 期貨下單）。
 
 > **新 session / 新 agent 先讀這段**
-> 1. **現在實盤只有兩條線**：股票 **H136 營收驚喜＋強勢月換股**（`h2_monthly.py`，2026-11-02 由 H29 換成 H136、首次實盤前切換；只發通知、人工下單）、期貨 **QFF 小型台積電網格**（`futures_live.py`，**真實自動下單中**）。另有 SEF 小型智邦網格「提醒」與總經儀表。
+> 1. **現在實盤：股票一條、期貨兩條**：股票 **H136 營收驚喜＋強勢月換股**（`h2_monthly.py`，2026-11-02 由 H29 換成 H136、首次實盤前切換；只發通知、人工下單）、期貨 **QFF 小型台積電網格**（`futures_live.py`，**真實自動下單中**）。另有 **SEF 小型智邦網格**（`futures_live.py --symbol SEF`，2026-12-04 起真實下單）與總經儀表。
 > 2. **舊三策略（擠壓/超跌/AD）、方案 A/B、14 技術策略、季節性、籌碼、分點過濾全部已失效**，程式與文件在 `legacy/`（見 `legacy/README.md`）。使用者說「跑 scan」時要先提醒這是已停用的舊系統。
 > 3. **新策略研究一律走 `research/v2/`**（防前視框架、事前登記、三段期間），規則見下方「研究規範」。**holdout（2024-）只有使用者明確同意才能開封。**
 > 4. 不要動使用者的期貨 live 設定、cron 與帳本；不要 commit 使用者自己未提交的研究檔（`git status` 裡不是你改的檔）。
@@ -14,7 +14,7 @@
 |------|------|
 | `h2_monthly.py` | ★ 實盤：H136 月換股選股 + Telegram（檔名沿用；`--h29` 退回前任 H29、`--h2` 算舊 H2 對照） |
 | `futures_live.py` | ★ 實盤：QFF 網格真實下單執行器（9 道安全機制，見檔頭） |
-| `futures_grid_monitor.py` | 期貨網格純提醒版（現用於 SEF；`--symbol QFF/SEF`） |
+| `futures_grid_monitor.py` | 期貨網格純提醒版（舊；2026-12-04 起 SEF 改用 `futures_live.py --symbol SEF`，cron 已移除） |
 | `macro_dashboard.py` | 每日總經預測市場儀表（Polymarket + `claude -p` 解讀，參考用、非 alpha） |
 | `notify.py` | Telegram：`send(text, md=False, intraday=False)`；`intraday=True` 才會多發盤中名單 |
 | `stock_cache.py` / `chip_cache.py` / `broker_cache.py` | 每日資料快取（股價 / 法人+融資券 / 券商分點） |
@@ -80,7 +80,8 @@
 - **選用功能（2026-11-03 加，預設關閉）**：帳本 config `trail_tp`（移動停利，0＝關）、`lev_gate`（`{"lo": 2.0, "full_drop": 0.30}`＝槓桿上限隨距近一年高跌幅從 lo 放大到 max_leverage，null＝關）。缺這兩個 key＝舊行為。回測（`research/tsmc_futures_grid_30min.py --trail-tp/--lev-gate-lo/--lev-gate-drop`）與風險檢查見 `strategies/tsmc_grid_income.md` 最後一節；**是否開啟由使用者決定，不要代開**。
 
 ### 其他
-- SEF 小型智邦網格：`futures_grid_monitor.py --symbol SEF` 純提醒，狀態 `data/futures_grid_state_SEF.json`，使用者手動 `buy/sell` 回報。SEF 期貨 2024-02 才上市、無空頭樣本，只用 1x。
+- SEF 小型智邦（永豐，`futures_live.py --symbol SEF`，2026-12-04 09:20 起提醒、**10:18 起真實下單**，`data/LIVE_SEF_ENABLED` 開著）：帳本 `data/live_ledger_SEF.json`，分配資金 10 萬（12/4 永豐入金 10 萬）／格距 5%／停利 5%（12/4 由 4% 調整）／上限 4x／最多 12 口；手動成交要用 `futures_live.py --symbol SEF buy/sell 價格` 回報。
+- SEF 舊提醒 `futures_grid_monitor.py --symbol SEF`（2026-12-04 停用、cron 已移除）：純提醒，狀態 `data/futures_grid_state_SEF.json`，使用者手動 `buy/sell` 回報。SEF 期貨 2024-02 才上市、無空頭樣本，只用 1x。
 - 總經儀表 `macro_dashboard.py`：每日 08:01 發 Telegram，參考用。
 
 ## 排程（crontab，平日）
@@ -90,7 +91,7 @@
 | 08:01 | `macro_dashboard.py` | 參考儀表 | `data/macro_dashboard.log` |
 | 08:40 | `.venv/bin/python research/orderbook_recorder.py record`（錄到 13:50）→ `pack` | 資料：QFF/TXF/2330 五檔+逐筆 | `data/orderbook_recorder.log` |
 | 09:15~13:45 每 30 分 | `.venv/bin/python futures_live.py` | ★ QFF 真實下單 | `data/futures_live.log` |
-| 09:15~13:45 每 30 分 | `.venv/bin/python futures_grid_monitor.py --symbol SEF` | SEF 提醒 | `data/futures_monitor_sef.log` |
+| 09:15~13:45 每 30 分 | `.venv/bin/python futures_live.py --symbol SEF` | ★ SEF 真實下單（2026-12-04 起） | `data/futures_live_sef.log` |
 | 18:00 | `stock_cache.py today` | 資料：股價（**broker_cache 靠 `data/stock_prices/2330.csv` 判斷交易日，不可刪**） | `data/stock_update.log` |
 | 18:30 / 18:35 | `research/futures_cache.py` / `research/futures_cache_sef.py` | 資料：QFF / SEF 30 分 K | `data/futures_cache*.log` |
 | 20:30 | `h2_monthly.py` | ★ H136 換股通知 | `data/h2_monthly.log` |
