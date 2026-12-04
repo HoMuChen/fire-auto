@@ -52,7 +52,7 @@
 - 帳本 `data/live_ledger_QFF.json`（逐口建倉價，驅動停利；**不可用券商均價取代**）。
 - 需用 `.venv/bin/python`（含 shioaji）；憑證與金鑰在 `.env.local`（`SJ_*`）、`Sinopac.pfx`。
 - **多商品（2026-12-03 起）**：`futures_live.py --symbol SEF`（省略＝QFF），每個商品各自的帳本 `live_ledger_{SYM}.json`、開關 `LIVE_{SYM}_ENABLED`、cron 與 log；格距、停利、槓桿上限、`max_lots`、選用功能都在各自帳本 config。新商品先 `init` 建帳本再改 config（沒帳本＝不跑）。
-- **資金分帳**：帳本 `config.capital`＝分配給該商品的原始資金（**不再只是顯示用**）。本商品權益＝capital＋帳本已實現＋未實現−`fees`（每口每邊 `fee_per_lot`，預設 110），槓桿上限對 min(本商品權益, 券商總權益−其他商品權益) 算。**入金不會自動給任何商品，要改 capital。** QFF capital 依永豐累計入金設為 40 萬（9/2 起 20 萬＋5 萬×4）。多商品同時跑用 `data/futures_live.lock` 排隊。⚠ 追繳看整個帳戶，分帳不隔離風險。
+- **資金分帳**：帳本 `config.capital`＝分配給該商品的原始資金（**不再只是顯示用**）。本商品權益＝capital＋帳本已實現＋未實現−`fees`（每口每邊 `fee_per_lot`，預設 55＝手續費 50＋期交稅約 5），槓桿上限對 min(本商品權益, 券商總權益−其他商品權益) 算。**入金不會自動給任何商品，要改 capital。** QFF capital 依永豐累計入金設為 40 萬（9/2 起 20 萬＋5 萬×4）。多商品同時跑用 `data/futures_live.lock` 排隊。⚠ 追繳看整個帳戶，分帳不隔離風險。
 
 ### 期貨記帳與 QFF 參數
 

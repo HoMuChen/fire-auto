@@ -94,7 +94,7 @@ POLL_EVERY_S = 10
 INIT_MARGIN_RATE = 0.135         # 原始保證金估（買單前的粗略門檻，實際以 api.margin 可用數為準；config.init_margin_rate 可覆寫）
 MARGIN_BUFFER = 1.10             # 下單後可用保證金要留 10% 緩衝
 HIGH_1Y_BARS = 2500              # lev_gate 的「近一年高」：250 交易日 × 10 根 30 分 K
-FEE_PER_LOT = 110                # 每口每邊手續費＋期交稅（永豐小型個股期約 100＋10；config.fee_per_lot 可覆寫）
+FEE_PER_LOT = 55                 # 每口每邊手續費＋期交稅（永豐小型個股期：手續費 50＋稅十萬分之二約 5；平倉損益的 fee 100／tax 10 是兩邊合計；config.fee_per_lot 可覆寫）
 
 
 def log(msg):
