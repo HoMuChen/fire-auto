@@ -610,6 +610,7 @@ def run_locked(now, hm, live, mode):
                 f"權益{acct_eq:,.0f} 本商品{equity:,.0f}{oth_log} 可用{avail:,.0f}{gate} — 無動作")
             save_ledger(l); return
         if act["action"] == "BLOCK":
+            log(f"[{mode}] 現價{price:.0f} 近高{ref:.0f} 持倉{book}口 想買但{act['reason']}：{act['detail']} — 跳過")
             tg(f"⚠️ 想買但{act['reason']}：{act['detail']}。（{mode}模式，此輪跳過）")
             l["alerts"]["last_buy_level"] = price       # 去重，避免每根重覆發
             save_ledger(l); return
