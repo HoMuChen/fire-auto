@@ -42,6 +42,8 @@
     跌幅＝1 − 現價 ÷ 近一年最高價（2500 根 30 分 K + 今日高），最多到 max_leverage。
     例 "lev_gate": {"lo": 2.0, "full_drop": 0.30}＝平常 2x，距一年高點跌 30% 才放到 5x。
     只擋新買單，不會因為上限變低而賣出既有部位。
+  - 單口自訂停利（帳本 lots[i]["tp_price"]，沒設＝entry×(1+take)）：讓某一口抱到指定價才賣
+    （移動停利開啟時＝該口的啟動價）。entry 照實記，轉倉時跟 entry 一起加價差。
 Cron（上線後才加；記得把該商品的『提醒』cron 停掉避免雙頭）：
   15,45 9-13 * * 1-5  /Users/mu/fire-auto/.venv/bin/python /Users/mu/fire-auto/futures_live.py >> data/futures_live.log 2>&1
   15,45 9-13 * * 1-5  /Users/mu/fire-auto/.venv/bin/python /Users/mu/fire-auto/futures_live.py --symbol SEF >> data/futures_live_sef.log 2>&1
@@ -213,27 +215,32 @@ def trail_on(c):
     return float(c.get("trail_tp") or 0) > 0
 
 
+def tp_level(x, c):
+    """該口的停利價：有單口自訂 lot["tp_price"] 用它，沒有＝entry×(1+take)（舊行為）。"""
+    return float(x.get("tp_price") or x["entry"] * (1 + c["take"]))
+
+
 def update_trail(l, price):
-    """移動停利開啟時：漲到 entry×(1+take) 的口標 sell_armed，之後記錄最高價 peak（會寫進帳本）。"""
+    """移動停利開啟時：漲到停利價（tp_level）的口標 sell_armed，之後記錄最高價 peak（會寫進帳本）。"""
     c = l["config"]
     if not trail_on(c):
         return
     for x in l["lots"]:
-        if price >= x["entry"] * (1 + c["take"]):
+        if price >= tp_level(x, c):
             x["sell_armed"] = True
         if x.get("sell_armed"):
             x["peak"] = max(float(x.get("peak") or price), price)
 
 
 def tp_lots(l, price):
-    """達出場條件的口。固定停利：price ≥ entry×(1+take)；移動停利：已啟動且 price ≤ peak×(1−trail_tp)。
+    """達出場條件的口。固定停利：price ≥ tp_level（預設 entry×(1+take)）；移動停利：已啟動且 price ≤ peak×(1−trail_tp)。
     移動停利要先呼叫 update_trail(l, price)。"""
     c = l["config"]
     if trail_on(c):
         t = float(c["trail_tp"])
         return [x for x in l["lots"]
                 if x.get("sell_armed") and price <= float(x.get("peak") or price) * (1 - t)]
-    return [x for x in l["lots"] if price >= x["entry"] * (1 + c["take"])]
+    return [x for x in l["lots"] if price >= tp_level(x, c)]
 
 
 def trail_tag(lot):
@@ -394,8 +401,10 @@ def roll_position(api, ledger, near_c, next_c, dry=False):
     if dry:
         print(f"[DRY 轉倉預覽] {head}")
         for lot in ledger["lots"]:
+            moved = {"entry": lot["entry"] + spread,
+                     "tp_price": lot["tp_price"] + spread if lot.get("tp_price") else None}
             print(f"  進場 {lot['entry']:.0f} → 調整後 {lot['entry']+spread:.0f}"
-                  f"（停利點 {(lot['entry']+spread)*(1+ledger['config']['take']):.0f}）")
+                  f"（停利點 {tp_level(moved, ledger['config']):.0f}）")
         print(f"  將：市價平近月 {n}口、市價開次月 {n}口、active_month→{next_c.delivery_month}")
         return True
     tg(f"🔄 開始轉倉 {head}（市價：先平近月、再開次月）")
@@ -420,6 +429,8 @@ def roll_position(api, ledger, near_c, next_c, dry=False):
         lot["entry"] = lot["entry"] + spread
         if lot.get("peak"):                         # 移動停利追蹤中的高點也要一起移到次月尺度
             lot["peak"] = lot["peak"] + spread
+        if lot.get("tp_price"):                     # 單口自訂停利價同理
+            lot["tp_price"] = lot["tp_price"] + spread
     ledger["active_month"] = next_c.delivery_month
     tg(f"✅ 轉倉完成 → {next_c.delivery_month}，持倉 {filled} 口，entry 已 {spread:+.0f} 調整"
        f"（停利點同步移動）")
@@ -720,9 +731,11 @@ def cmd_status():
         if t > 0 and x.get("sell_armed") and x.get("peak"):
             exit_ = f"移動停利中：高點 {x['peak']:.0f} → 跌破 {x['peak']*(1-t):.0f} 賣"
         elif t > 0:
-            exit_ = f"漲到 {x['entry']*(1+c['take']):.0f} 啟動移動停利"
+            exit_ = f"漲到 {tp_level(x, c):.0f} 啟動移動停利"
         else:
-            exit_ = f"停利賣點 {x['entry']*(1+c['take']):.0f}"
+            exit_ = f"停利賣點 {tp_level(x, c):.0f}"
+        if x.get("tp_price"):
+            exit_ += "（單口自訂）"
         print(f"    進場@{x['entry']:.0f} ×{x['contracts']}  →{exit_}")
 
 
