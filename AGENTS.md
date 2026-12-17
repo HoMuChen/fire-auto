@@ -103,6 +103,7 @@
 ## 資料
 
 - **做研究先從 R2 更新資料**（2026-11-21 使用者規定）：個股研究（`analysis/`）或任何研究開工前，先用 DuckDB 掛 R2 資料湖 `r2://trading-homuchen-com/v1/catalog.duckdb`（讀法見 `lake/README.md`，金鑰 `.env.local` 的 `R2_READ_*`、`R2_ACCOUNT_ID`），查 `tw.price` 最新日期，價格、月營收、財報、法人、融資以 R2 為準，再補網路新聞與公司說法；紀錄寫明資料截至哪天。前一個平日的資料要隔天 00:30（`lake.py daily`）之後才上 R2。`research/v2/` 程式讀本機 `data/v2/` 每檔 parquet，格式和 R2 長表不同、lake 沒有拉回指令；沒有 `data/v2` 的機器需要時從持有完整 `data/v2` 的機器同步。
+- **寫「新高」「穩定」之前先對 R2 季財報**（2026-12-17 使用者規定）：個股研究（`analysis/`）寫到「創新高」「歷史次高」「連續成長」「獲利很穩」這類說法，先用 R2 的季財報（2009 年起）或月營收查過再寫，媒體與公司的說法也要查，不能照抄。寫明比的是哪個指標（單季／年度、EPS／營收／毛利率）和比較期間（例：「2009 年以來單季最高」）；「穩定」要附上高低值。R2 查不到的，標明是誰說的、未查證。起因：12/17 對照季財報，大統益等 16 檔報告有這類錯誤，多半是照抄媒體的「新高」。
 - **FinMind API** 是唯一資料來源（token：`.env.local` 的 `FINMIND_API_TOKEN`；使用者方案 **6000 次/小時**）。Supabase 已停用。
 - 打網路的指令在沙盒內會被擋 → 需 `dangerouslyDisableSandbox`。
 - **`data/v2/`（研究專用，gitignore，`research/build_data_v2.py` 重建約 65 分鐘；2026-10-31 起由 `lake/update.py` 增量更新，不再是凍結快照——最近 10 個交易日、最新 3 季財報會被覆蓋修正，除權息會改寫 adj 歷史）**：`universe.csv`（2,594 檔普通股，含 58 檔不在 TaiwanStockInfo 的下市股，`delist_date` 標 2010 後下市）、`raw/{id}.parquet`（原始價：流動性、漲跌停）、`adj/{id}.parquet`（還原權息：報酬；下市股自建）、`revenue/ per/ inst/ margin/ fin/ bs/`（`research/v2/fetch_fundamentals.py`）、`taiex_tr.parquet`（加權報酬指數）。raw 有 close=0 停牌日需防護。
